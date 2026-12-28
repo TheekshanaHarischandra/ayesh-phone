@@ -188,3 +188,5 @@ The user interface has been designed with clean, straightforward English labels.
 - `src/lib/mockData.ts` (and Supabase `shop_settings` table for T&C and WhatsApp messages)
 Sinhala or Tamil language strings can easily be toggled in future updates without modifying core business logic.
 
+"# Ayesh-POS-System" 
+"# Ayesh-POS-System" 
