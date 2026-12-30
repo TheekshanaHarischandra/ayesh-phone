@@ -16,14 +16,54 @@ import devlogiclabsLogo from '../../assets/devlogiclabs.png';
 
 import { hashPassword } from '../../lib/crypto';
 import { generateUserManualHtml } from '../../lib/userManualGenerator';
+import {
+  getSavedDatabaseConfig,
+  saveDatabaseConfig,
+  testDatabaseConnection,
+  isLiveSupabaseConfigured,
+  supabase,
+} from '../../lib/supabase';
+import { signInWithSupabase, signOutFromSupabase } from '../../services/authService';
+import { hydrateStoreFromSupabase } from '../../services/supabaseSync';
 
 export const SettingsPage: React.FC = () => {
   const { settings, updateSettings, currency } = useShop();
-  const { allProfiles } = useAuth();
+  const { user, allProfiles } = useAuth();
   const { addToast } = useToast();
 
-  const [activeTab, setActiveTab] = useState<'general' | 'tc' | 'whatsapp' | 'users' | 'backup' | 'manual'>('general');
+  const [activeTab, setActiveTab] = useState<'general' | 'tc' | 'whatsapp' | 'users' | 'database' | 'backup' | 'manual'>('general');
   const [isExportingManual, setIsExportingManual] = useState(false);
+
+  // Database Connection (Owner Only)
+  const savedDb = getSavedDatabaseConfig();
+  const [dbUrl, setDbUrl] = useState(savedDb.url);
+  const [dbAnonKey, setDbAnonKey] = useState(savedDb.anonKey);
+  const [showDbKey, setShowDbKey] = useState(false);
+  const [dbLastConnectedAt, setDbLastConnectedAt] = useState<string | undefined>(savedDb.lastConnectedAt);
+  const [dbStatus, setDbStatus] = useState<'connected' | 'not_configured' | 'error'>(
+    isLiveSupabaseConfigured ? 'connected' : 'not_configured'
+  );
+  const [dbStatusMsg, setDbStatusMsg] = useState<string>(
+    isLiveSupabaseConfigured
+      ? 'Supabase connection configured and active.'
+      : 'Supabase connection is not configured yet.'
+  );
+  const [dbTesting, setDbTesting] = useState(false);
+
+  // Supabase Cloud Auth Session (Owner configures once; persisted by Supabase client)
+  const [sbEmail, setSbEmail] = useState('aheshmobile592@gmail.com');
+  const [sbPassword, setSbPassword] = useState('');
+  const [showSbPassword, setShowSbPassword] = useState(false);
+  const [sbAuthUserEmail, setSbAuthUserEmail] = useState<string | null>(null);
+  const [sbAuthLoading, setSbAuthLoading] = useState(false);
+
+  React.useEffect(() => {
+    if (activeTab === 'database' && supabase) {
+      supabase.auth.getSession().then(({ data }) => {
+        setSbAuthUserEmail(data.session?.user?.email || null);
+      });
+    }
+  }, [activeTab]);
 
   // Form states
   const [shopName, setShopName] = useState(settings.shop_name);
@@ -281,7 +321,8 @@ export const SettingsPage: React.FC = () => {
           { id: 'tc', label: 'Invoice Terms & Conditions (3 Types)', icon: Printer },
           { id: 'whatsapp', label: 'WhatsApp Message Templates', icon: MessageSquare },
           { id: 'users', label: 'User & Technician Management', icon: Users },
-          { id: 'backup', label: 'Database Backup & Restore', icon: Database },
+          { id: 'database', label: 'Database Connection', icon: Database },
+          { id: 'backup', label: 'Database Backup & Restore', icon: Download },
           { id: 'manual', label: 'User Manual (PDF)', icon: BookOpen },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -605,6 +646,257 @@ export const SettingsPage: React.FC = () => {
                 ))}
               </tbody>
             </table>
+          </div>
+        </div>
+      )}
+
+      {/* TAB: DATABASE CONNECTION */}
+      {activeTab === 'database' && (
+        <div className="max-w-2xl space-y-5">
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-800 flex items-center gap-2">
+                  <Database className="w-4 h-4 text-brand-600" />
+                  <span>Database Connection (Supabase)</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Configure once by Owner. Shared automatically across Owner, Staff, and Technician logins.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                  dbStatus === 'connected'
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : dbStatus === 'error'
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-slate-100 text-slate-600'
+                }`}
+              >
+                {dbStatus === 'connected'
+                  ? '● Connected'
+                  : dbStatus === 'error'
+                  ? '● Connection Error'
+                  : '○ Not Configured'}
+              </span>
+            </div>
+
+            <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 space-y-1">
+              <div className="font-semibold">{dbStatusMsg}</div>
+              {dbLastConnectedAt && (
+                <div className="text-[11px] text-slate-500">
+                  Last successful connection: {new Date(dbLastConnectedAt).toLocaleString()}
+                </div>
+              )}
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                Supabase Project URL
+              </label>
+              <input
+                type="url"
+                value={dbUrl}
+                onChange={(e) => setDbUrl(e.target.value)}
+                placeholder="https://your-project.supabase.co"
+                className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:border-brand-500"
+              />
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-slate-600 mb-1">
+                Supabase Publishable API Key
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type={showDbKey ? 'text' : 'password'}
+                  value={dbAnonKey}
+                  onChange={(e) => setDbAnonKey(e.target.value)}
+                  placeholder="sb_publishable_..."
+                  className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:border-brand-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowDbKey((v) => !v)}
+                  className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  {showDbKey ? 'Hide' : 'Show'}
+                </button>
+              </div>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Never enter a secret or service-role key here. Only use the public Publishable API Key.
+              </p>
+            </div>
+
+            <div className="pt-2 flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                disabled={dbTesting}
+                onClick={async () => {
+                  setDbTesting(true);
+                  const res = await testDatabaseConnection(dbUrl, dbAnonKey);
+                  setDbTesting(false);
+                  if (res.ok) {
+                    setDbStatus('connected');
+                    setDbStatusMsg(res.message);
+                    setDbLastConnectedAt(res.testedAt);
+                    addToast(res.message, 'success');
+                  } else {
+                    setDbStatus('error');
+                    setDbStatusMsg(res.message);
+                    addToast(res.message, 'error');
+                  }
+                }}
+                className="flex items-center gap-2 px-4 py-2.5 bg-slate-800 hover:bg-slate-700 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50"
+              >
+                <span>{dbTesting ? 'Testing...' : 'Test Connection'}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={dbTesting}
+                onClick={async () => {
+                  setDbTesting(true);
+                  const res = await testDatabaseConnection(dbUrl, dbAnonKey);
+                  setDbTesting(false);
+                  const connectedAt = res.ok ? res.testedAt : dbLastConnectedAt;
+                  const savedOk = saveDatabaseConfig({
+                    url: dbUrl,
+                    anonKey: dbAnonKey,
+                    lastConnectedAt: connectedAt,
+                  });
+                  if (res.ok && savedOk) {
+                    setDbStatus('connected');
+                    setDbStatusMsg(res.message);
+                    setDbLastConnectedAt(res.testedAt);
+                    addToast('Database connection saved and persisted!', 'success');
+                    showSuccess();
+                  } else {
+                    setDbStatus(savedOk ? 'error' : 'not_configured');
+                    setDbStatusMsg(res.message);
+                    addToast(res.message, 'error');
+                  }
+                }}
+                className="flex items-center gap-2 px-5 py-2.5 bg-brand-600 hover:bg-brand-500 text-white rounded-xl text-xs font-bold shadow-md shadow-brand-600/30 transition-all disabled:opacity-50"
+              >
+                <Save className="w-4 h-4" />
+                <span>Save Connection</span>
+              </button>
+            </div>
+          </div>
+
+          {/* Supabase Cloud Account Login (Persisted Session for RLS Writes) */}
+          <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-sm font-black text-slate-800 flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-brand-600" />
+                  <span>Supabase Cloud Account Login</span>
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sign in once to authorize database writes (sales, stock, repairs). Persists across restarts.
+                </p>
+              </div>
+              <span
+                className={`px-2.5 py-1 rounded-full text-[11px] font-bold ${
+                  sbAuthUserEmail
+                    ? 'bg-emerald-100 text-emerald-700'
+                    : 'bg-amber-100 text-amber-700'
+                }`}
+              >
+                {sbAuthUserEmail ? '● Signed In' : '○ Not Signed In'}
+              </span>
+            </div>
+
+            {sbAuthUserEmail ? (
+              <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3">
+                <div className="text-xs text-emerald-900">
+                  <div className="font-bold">Authenticated Supabase Session Active</div>
+                  <div className="text-emerald-700 font-mono mt-0.5">{sbAuthUserEmail}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={sbAuthLoading}
+                  onClick={async () => {
+                    setSbAuthLoading(true);
+                    await signOutFromSupabase();
+                    setSbAuthUserEmail(null);
+                    setSbAuthLoading(false);
+                    addToast('Signed out of Supabase cloud session.', 'success');
+                  }}
+                  className="px-4 py-2 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold transition-all disabled:opacity-50"
+                >
+                  Sign Out
+                </button>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    Supabase Account Email
+                  </label>
+                  <input
+                    type="email"
+                    value={sbEmail}
+                    onChange={(e) => setSbEmail(e.target.value)}
+                    placeholder="aheshmobile592@gmail.com"
+                    className="w-full px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:border-brand-500"
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-bold text-slate-600 mb-1">
+                    Supabase Account Password
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type={showSbPassword ? 'text' : 'password'}
+                      value={sbPassword}
+                      onChange={(e) => setSbPassword(e.target.value)}
+                      placeholder="Enter Supabase password"
+                      className="flex-1 px-3 py-2 border border-slate-200 rounded-xl text-sm font-mono focus:outline-none focus:border-brand-500"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowSbPassword((v) => !v)}
+                      className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      {showSbPassword ? 'Hide' : 'Show'}
+                    </button>
+                  </div>
+                </div>
+
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    disabled={sbAuthLoading || !isLiveSupabaseConfigured}
+                    onClick={async () => {
+                      if (!sbEmail.trim() || !sbPassword) {
+                        addToast('Please enter both Supabase email and password.', 'error');
+                        return;
+                      }
+                      setSbAuthLoading(true);
+                      const { profile, error } = await signInWithSupabase(sbEmail.trim(), sbPassword);
+                      if (!profile) {
+                        setSbAuthLoading(false);
+                        addToast(error || 'Supabase sign-in failed.', 'error');
+                        return;
+                      }
+                      setSbAuthUserEmail(profile.email);
+                      setSbPassword('');
+                      await hydrateStoreFromSupabase(user?.role || profile.role);
+                      setSbAuthLoading(false);
+                      addToast(`Connected to Supabase as ${profile.email}!`, 'success');
+                      showSuccess();
+                    }}
+                    className="flex items-center gap-2 px-5 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold shadow-md shadow-emerald-600/30 transition-all disabled:opacity-50"
+                  >
+                    <Lock className="w-4 h-4" />
+                    <span>{sbAuthLoading ? 'Signing In...' : 'Sign In & Save Session'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}

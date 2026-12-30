@@ -931,7 +931,12 @@ export const SellingPage: React.FC = () => {
     const saved = await dataStore.confirmSaved(op);
     savingRef.current = false;
     if (!saved) {
-      setConfirmError('Not saved: this stock was just sold or used on another PC. Check the cart.');
+      dataStore.invoices = dataStore.invoices.filter((i) => i.id !== inv.id);
+      dataStore.refreshFromCloud();
+      setConfirmError(
+        dataStore.lastSyncError ||
+          'Not saved to Supabase: check your connection/permissions or stock availability.'
+      );
       return;
     }
 

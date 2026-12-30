@@ -35,3 +35,12 @@ export const MENUS: { label: string; sublabel: string; icon: typeof Wallet; tabs
 
 export const visibleMenus = (role: UserRole) =>
   MENUS.map((m) => ({ ...m, tabs: m.tabs.filter((t) => t.roles.includes(role)) })).filter((m) => m.tabs.length > 0);
+
+export const getDefaultTabForRole = (role: UserRole): NavTab => {
+  if (role === 'owner') return 'dashboard';
+  if (role === 'technician') return 'repairs';
+  return 'pos';
+};
+
+export const canAccessTab = (role: UserRole, tab: NavTab): boolean =>
+  MENUS.some((m) => m.tabs.some((t) => t.id === tab && t.roles.includes(role)));

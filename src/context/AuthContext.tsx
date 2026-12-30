@@ -1,11 +1,14 @@
 import React, { createContext, useContext, useState, useEffect } from 'react';
 import { Profile, UserRole } from '../types/database';
 import { dataStore } from '../lib/dataStore';
+import { initialProfiles } from '../lib/mockData';
 import { hashPassword } from '../lib/crypto';
 
 interface AuthContextType {
   user: Profile | null;
   role: UserRole;
+  loading: boolean;
+  authError: string | null;
   isOwner: boolean;
   isStaff: boolean;
   isTechnician: boolean;
@@ -49,7 +52,6 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   useEffect(() => {
     const unsub = dataStore.subscribe(() => {
       setProfiles([...dataStore.profiles]);
-      // Keep currentUser synced if updated
       if (currentUser) {
         const updated = dataStore.profiles.find((p) => p.id === currentUser.id);
         if (updated) setCurrentUser(updated);
@@ -82,8 +84,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const loginWithEmail = async (email: string, password?: string): Promise<boolean> => {
     const cleanEmail = email.trim().toLowerCase();
-    // Local profile login
-    const found = profiles.find((p) => p.email.toLowerCase() === cleanEmail);
+    // Local profile login (with fallback to initialProfiles so default logins always work)
+    const found =
+      profiles.find((p) => p.email.toLowerCase() === cleanEmail) ||
+      initialProfiles.find((p) => p.email.toLowerCase() === cleanEmail);
     if (!found || !found.active) return false;
 
     if (password) {
@@ -128,6 +132,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       value={{
         user: currentUser,
         role,
+        loading: false,
+        authError: null,
         isOwner,
         isStaff,
         isTechnician,

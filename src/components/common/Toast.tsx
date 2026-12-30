@@ -78,6 +78,18 @@ export const ToastProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setToasts((prev) => prev.filter((t) => t.id !== id));
   }, []);
 
+  useEffect(() => {
+    const onSyncError = (e: Event) => {
+      const msg = (e as CustomEvent<string>).detail || 'Supabase database sync failed.';
+      setToasts((prev) => [
+        ...prev.slice(-4),
+        { id: `toast-${Date.now()}-${Math.random()}`, message: msg, type: 'error', duration: 6000 },
+      ]);
+    };
+    window.addEventListener('supabase:sync-error', onSyncError);
+    return () => window.removeEventListener('supabase:sync-error', onSyncError);
+  }, []);
+
   const addToast = useCallback((message: string, type: ToastType = 'info', duration?: number) => {
     const id = `toast-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
     setToasts((prev) => [...prev, { id, message, type, duration }]);

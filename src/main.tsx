@@ -4,7 +4,6 @@ import { App } from './App';
 import { AuthProvider } from './context/AuthContext';
 import { ShopProvider } from './context/ShopContext';
 import { ToastProvider } from './components/common/Toast';
-import { CloudGate } from './components/common/CloudGate';
 import './index.css';
 
 // Global error safety net - ensures unhandled errors never crash the entire window
@@ -21,7 +20,6 @@ window.addEventListener('unhandledrejection', (event) => {
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>
-    <CloudGate>
     <AuthProvider>
       <ShopProvider>
         <ToastProvider>
@@ -29,7 +27,6 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
         </ToastProvider>
       </ShopProvider>
     </AuthProvider>
-    </CloudGate>
   </React.StrictMode>
 );
 

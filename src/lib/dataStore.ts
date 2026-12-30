@@ -1,4 +1,41 @@
-import { isLiveSupabaseConfigured } from './supabase';
+import { isLiveSupabaseConfigured, supabase, generateUuid } from './supabase';
+import {
+  fetchProducts as sbFetchProducts,
+  createProduct as sbCreateProduct,
+  updateProduct as sbUpdateProduct,
+  deleteProduct as sbDeleteProduct,
+} from '../services/productService';
+import {
+  createCustomer as sbCreateCustomer,
+  updateCustomer as sbUpdateCustomer,
+  createCustomerCreditTransaction as sbCreateCreditTx,
+  createDealerReload as sbCreateDealerReload,
+  updateDealerReload as sbUpdateDealerReload,
+} from '../services/customerService';
+import {
+  createSupplier as sbCreateSupplier,
+  createSupplierPayment as sbCreateSupplierPayment,
+} from '../services/supplierService';
+import {
+  createInvoiceWithItems as sbCreateInvoice,
+  updateInvoiceNotes as sbUpdateInvoiceNotes,
+  deleteInvoice as sbDeleteInvoice,
+} from '../services/invoiceService';
+import {
+  createRepair as sbCreateRepair,
+  updateRepair as sbUpdateRepair,
+  addRepairPart as sbAddRepairPart,
+  removeRepairPart as sbRemoveRepairPart,
+} from '../services/repairService';
+import { createPurchaseWithItems as sbCreatePurchase } from '../services/purchaseService';
+import { adjustProductStock as sbAdjustStock } from '../services/inventoryService';
+import {
+  updateShopSettings as sbUpdateShopSettings,
+  updateProfileRow as sbUpdateProfile,
+  createExpense as sbCreateExpense,
+  deleteExpenseRow as sbDeleteExpense,
+  createSalary as sbCreateSalary,
+} from '../services/dashboardService';
 import type { CloudSync, Collections } from './cloudSync';
 import { 
   initialShopSettings, initialProfiles, initialCategories, initialSuppliers, 
@@ -339,10 +376,13 @@ export class DataStore {
   private cloud: CloudSync | null = null;
 
   private batching = false;
+  private pendingSyncs: Promise<void>[] = [];
+  public lastSyncError: string | null = null;
 
   /** Send everything done inside fn to the cloud as one all-or-nothing operation. */
   batch(fn: () => void): string | undefined {
     this.batching = true;
+    this.lastSyncError = null;
     try {
       fn();
     } finally {
@@ -351,8 +391,21 @@ export class DataStore {
     return this.cloud?.capture();
   }
 
-  /** False when the cloud refused the operation (for example the item was already sold). */
+  /** False when Supabase or cloud sync refused the operation. */
   async confirmSaved(op: string | undefined): Promise<boolean> {
+    if (isLiveSupabaseConfigured && supabase) {
+      const pending = [...this.pendingSyncs];
+      if (pending.length === 0) return true;
+      try {
+        await Promise.all(pending);
+        return true;
+      } catch (e: any) {
+        this.lastSyncError = e?.message || 'Supabase database update failed.';
+        // Reconcile products from Supabase so POS never shows stale local stock
+        await this.refreshProductsFromSupabase();
+        return false;
+      }
+    }
     if (!this.cloud || !op) return true;
     try {
       if (await this.cloud.sync()) this.refreshFromCloud();
@@ -360,6 +413,17 @@ export class DataStore {
       console.warn('Cloud save pending:', e); // stays queued; saving pauses until online
     }
     return !this.cloud.wasRejected(op);
+  }
+
+  async refreshProductsFromSupabase(): Promise<void> {
+    if (!isLiveSupabaseConfigured || !supabase) return;
+    try {
+      const products = await sbFetchProducts();
+      this.products = products;
+      this.notify();
+    } catch (err) {
+      console.warn('[Supabase] Failed to refresh products:', err);
+    }
   }
 
   // With the cloud, let stock go below zero locally so the server can refuse it
@@ -403,6 +467,82 @@ export class DataStore {
   }
 
   refreshFromCloud(): void {
+    this.notify();
+  }
+
+  private syncToSupabase(task: () => Promise<void>): void {
+    if (!isLiveSupabaseConfigured || !supabase) return;
+    const promise = task()
+      .catch((err: any) => {
+        const rawMsg = err?.message || 'Failed to save change to Supabase.';
+        const msg = rawMsg.toLowerCase().includes('permission denied')
+          ? 'Supabase permission denied: sign in once under Settings → Database Connection → Supabase Cloud Account Login.'
+          : rawMsg;
+        this.lastSyncError = msg;
+        console.error('[Supabase Sync Error]:', err);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('supabase:sync-error', { detail: msg })
+          );
+        }
+        throw err;
+      })
+      .finally(() => {
+        this.pendingSyncs = this.pendingSyncs.filter((p) => p !== promise);
+      });
+    this.pendingSyncs.push(promise);
+    // Prevent unhandled rejection warning when caller does not await confirmSaved()
+    promise.catch(() => {});
+  }
+
+  private async getAuthUserId(): Promise<string | undefined> {
+    if (!supabase) return undefined;
+    const { data } = await supabase.auth.getSession();
+    return data.session?.user?.id;
+  }
+
+  hydrateFromSupabase(data: {
+    settings?: ShopSettings;
+    profiles?: Profile[];
+    categories?: Category[];
+    suppliers?: Supplier[];
+    products?: Product[];
+    customers?: Customer[];
+    creditTransactions?: CustomerCreditTransaction[];
+    dealerReloads?: DealerReload[];
+    repairs?: Repair[];
+    invoices?: Invoice[];
+    expenses?: Expense[];
+    salaries?: Salary[];
+    supplierPayments?: SupplierPayment[];
+  }): void {
+    if (data.settings) this.settings = data.settings;
+    if (data.profiles && data.profiles.length > 0) {
+      // Preserve local POS login profiles (and their password_hash) when merging DB profiles
+      const merged = [...this.profiles];
+      for (const dbProf of data.profiles) {
+        const idx = merged.findIndex(
+          (p) => p.id === dbProf.id || p.email.toLowerCase() === dbProf.email.toLowerCase()
+        );
+        if (idx !== -1) {
+          merged[idx] = { ...merged[idx], ...dbProf, password_hash: merged[idx].password_hash };
+        } else {
+          merged.push(dbProf);
+        }
+      }
+      this.profiles = merged;
+    }
+    if (data.categories) this.categories = data.categories;
+    if (data.suppliers) this.suppliers = data.suppliers;
+    if (data.products) this.products = data.products;
+    if (data.customers) this.customers = data.customers;
+    if (data.creditTransactions) this.creditTransactions = data.creditTransactions;
+    if (data.dealerReloads) this.dealerReloads = data.dealerReloads;
+    if (data.repairs) this.repairs = data.repairs;
+    if (data.invoices) this.invoices = data.invoices;
+    if (data.expenses) this.expenses = data.expenses;
+    if (data.salaries) this.salaries = data.salaries;
+    if (data.supplierPayments) this.supplierPayments = data.supplierPayments;
     this.notify();
   }
 
@@ -465,6 +605,9 @@ export class DataStore {
     this.profiles[idx] = { ...this.profiles[idx], ...updates };
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      await sbUpdateProfile(id, updates);
+    });
 
     return this.profiles[idx];
   }
@@ -496,13 +639,22 @@ export class DataStore {
   addProduct(product: Omit<Product, 'id'>): Product {
     const newProduct: Product = {
       ...product,
-      id: 'prod-' + Date.now(),
+      id: generateUuid(),
       created_at: new Date().toISOString(),
       updated_at: new Date().toISOString(),
     };
     this.products.unshift(newProduct);
     this.persistAll();
     this.notify();
+
+    this.syncToSupabase(async () => {
+      const created = await sbCreateProduct(newProduct);
+      const idx = this.products.findIndex((p) => p.id === newProduct.id);
+      if (idx !== -1) {
+        this.products[idx] = { ...newProduct, ...created };
+        this.notify();
+      }
+    });
 
     return newProduct;
   }
@@ -513,7 +665,9 @@ export class DataStore {
       this.products[idx] = { ...this.products[idx], ...updates, updated_at: new Date().toISOString() };
       this.persistAll();
       this.notify();
-
+      this.syncToSupabase(async () => {
+        await sbUpdateProduct(id, updates);
+      });
     }
   }
 
@@ -521,7 +675,9 @@ export class DataStore {
     this.products = this.products.filter((p) => p.id !== id);
     this.persistAll();
     this.notify();
-
+    this.syncToSupabase(async () => {
+      await sbDeleteProduct(id);
+    });
   }
 
   // Soft-delete: set is_active = false
@@ -531,6 +687,9 @@ export class DataStore {
       this.products[idx] = { ...this.products[idx], is_active: false, updated_at: new Date().toISOString() };
       this.persistAll();
       this.notify();
+      this.syncToSupabase(async () => {
+        await sbUpdateProduct(id, { is_active: false });
+      });
     }
   }
 
@@ -560,6 +719,9 @@ export class DataStore {
     this.stockAdjustments.unshift(log);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      await sbAdjustStock(productId, prod.quantity, prod.notes);
+    });
   }
 
   // Stock In / Purchase entry
@@ -592,6 +754,34 @@ export class DataStore {
 
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      const uid = await this.getAuthUserId();
+      await sbCreatePurchase(
+        {
+          supplier_id: supplierId,
+          payment_type: paymentType,
+          is_phone_purchase: items.some((i) => Boolean(i.isPhone)),
+          total_amount: totalCost,
+          paid_amount: paymentType === 'cash' ? totalCost : 0,
+          balance_amount: paymentType === 'credit' ? totalCost : 0,
+          purchase_date: todayLocal(),
+          due_date: dueDate,
+        },
+        items.map((it) => {
+          const prod = this.products.find((p) => p.id === it.productId);
+          return {
+            product_id: it.productId,
+            product_name: prod?.name || 'Item',
+            cost_price: Number(it.costPrice),
+            quantity: Number(it.quantity),
+            subtotal: Number(it.costPrice) * Number(it.quantity),
+            imei: it.imei,
+          };
+        }),
+        uid
+      );
+      await this.refreshProductsFromSupabase();
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -619,7 +809,7 @@ export class DataStore {
     const newInvoice: Invoice = {
       ...invoiceData,
       created_by_name: invoiceData.created_by_name || 'Staff Member',
-      id: 'inv-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+      id: generateUuid(),
       invoice_number: invoiceNumber,
       created_at: new Date().toISOString(),
       items: [],
@@ -697,6 +887,16 @@ export class DataStore {
     this.persistAll();
     this.notify();
 
+    this.syncToSupabase(async () => {
+      const uid = await this.getAuthUserId();
+      const created = await sbCreateInvoice({ ...invoiceData, id: newInvoice.id }, items, uid);
+      const idx = this.invoices.findIndex((i) => i.id === newInvoice.id);
+      if (idx !== -1) {
+        this.invoices[idx] = { ...newInvoice, ...created };
+        this.notify();
+      }
+      await this.refreshProductsFromSupabase();
+    });
 
     return newInvoice;
   }
@@ -744,9 +944,25 @@ export class DataStore {
 
     this.restoreInvoiceInventory(inv, false);
     this.reverseInvoiceMoney(inv);
-    this.invoices[idx] = { ...inv, voided: true };
+    const voidedNotes = inv.notes?.includes('[VOIDED]')
+      ? inv.notes
+      : `${inv.notes ? inv.notes + ' ' : ''}[VOIDED]`;
+    this.invoices[idx] = { ...inv, voided: true, notes: voidedNotes };
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      await sbUpdateInvoiceNotes(id, voidedNotes);
+      for (const item of inv.items || []) {
+        if (item.item_type === 'manual') continue;
+        const prod = item.product_id
+          ? this.products.find((p) => p.id === item.product_id)
+          : undefined;
+        if (prod) {
+          await sbAdjustStock(prod.id, prod.quantity, prod.notes);
+        }
+      }
+      await this.refreshProductsFromSupabase();
+    });
   }
 
   // Removes the credit and repair payment that this invoice created.
@@ -791,6 +1007,9 @@ export class DataStore {
     this.invoices.splice(idx, 1);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      await sbDeleteInvoice(id);
+    });
   }
 
   // --------------------------------------------------------------------------
@@ -801,7 +1020,7 @@ export class DataStore {
 
     const newRepair: Repair = {
       ...repairData,
-      id: 'rep-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+      id: generateUuid(),
       job_number: jobNumber,
       received_date: new Date().toISOString(),
       created_at: new Date().toISOString(),
@@ -815,6 +1034,15 @@ export class DataStore {
     this.persistAll();
     this.notify();
 
+    this.syncToSupabase(async () => {
+      const uid = await this.getAuthUserId();
+      const created = await sbCreateRepair({ ...repairData, id: newRepair.id }, uid);
+      const idx = this.repairs.findIndex((r) => r.id === newRepair.id);
+      if (idx !== -1) {
+        this.repairs[idx] = { ...newRepair, ...created };
+        this.notify();
+      }
+    });
 
     return newRepair;
   }
@@ -864,7 +1092,9 @@ export class DataStore {
       this.repairs[idx] = { ...rep, ...updates };
       this.persistAll();
       this.notify();
-
+      this.syncToSupabase(async () => {
+        await sbUpdateRepair(id, updates);
+      });
     }
   }
 
@@ -906,7 +1136,7 @@ export class DataStore {
 
     const newPart: RepairPartUsed = {
       ...part,
-      id: 'rpu-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+      id: generateUuid(),
       repair_id: repairId,
       created_at: new Date().toISOString(),
     };
@@ -925,7 +1155,14 @@ export class DataStore {
 
     this.persistAll();
     this.notify();
-
+    this.syncToSupabase(async () => {
+      const created = await sbAddRepairPart(repairId, { ...part, id: newPart.id });
+      const pIdx = rep.parts_used?.findIndex((p) => p.id === newPart.id) ?? -1;
+      if (pIdx !== -1 && rep.parts_used) {
+        rep.parts_used[pIdx] = { ...newPart, ...created };
+        this.notify();
+      }
+    });
   }
 
   removePartFromRepair(repairId: string, partId: string): void {
@@ -950,6 +1187,9 @@ export class DataStore {
     rep.parts_used.splice(partIdx, 1);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      await sbRemoveRepairPart(partId);
+    });
   }
 
   getRepairsByImei(imei: string): Repair[] {
@@ -964,13 +1204,21 @@ export class DataStore {
   addCustomer(customer: Omit<Customer, 'id' | 'credit_balance' | 'created_at'>): Customer {
     const newCustomer: Customer = {
       ...customer,
-      id: 'cust-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+      id: generateUuid(),
       credit_balance: 0.0,
       created_at: new Date().toISOString(),
     };
     this.customers.push(newCustomer);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      const created = await sbCreateCustomer({ ...customer, id: newCustomer.id });
+      const idx = this.customers.findIndex((c) => c.id === newCustomer.id);
+      if (idx !== -1) {
+        this.customers[idx] = { ...newCustomer, ...created };
+        this.notify();
+      }
+    });
 
     return newCustomer;
   }
@@ -978,7 +1226,7 @@ export class DataStore {
   addCustomerCredit(txData: Omit<CustomerCreditTransaction, 'id' | 'created_at'>): CustomerCreditTransaction {
     const newTx: CustomerCreditTransaction = {
       ...txData,
-      id: 'cct-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+      id: generateUuid(),
       created_at: new Date().toISOString(),
     };
 
@@ -994,7 +1242,15 @@ export class DataStore {
     this.creditTransactions.unshift(newTx);
     this.persistAll();
     this.notify();
-
+    this.syncToSupabase(async () => {
+      const uid = await this.getAuthUserId();
+      const created = await sbCreateCreditTx({ ...txData, id: newTx.id }, uid);
+      const idx = this.creditTransactions.findIndex((t) => t.id === newTx.id);
+      if (idx !== -1) {
+        this.creditTransactions[idx] = { ...newTx, ...created };
+        this.notify();
+      }
+    });
 
     return newTx;
   }
@@ -1036,7 +1292,9 @@ export class DataStore {
 
     this.persistAll();
     this.notify();
-
+    this.syncToSupabase(async () => {
+      await sbUpdateCustomer(id, updates);
+    });
 
     return cust;
   }
@@ -1068,11 +1326,14 @@ export class DataStore {
         created_at: new Date().toISOString(),
       };
       this.creditTransactions.unshift(tx);
+      this.syncToSupabase(async () => {
+        const uid = await this.getAuthUserId();
+        await sbCreateCreditTx(tx, uid);
+      });
     }
 
     this.persistAll();
     this.notify();
-
 
     return cust;
   }
@@ -1086,18 +1347,29 @@ export class DataStore {
       this.dealerReloads[idx] = { ...this.dealerReloads[idx], ...updates, updated_at: new Date().toISOString() };
       this.persistAll();
       this.notify();
+      this.syncToSupabase(async () => {
+        await sbUpdateDealerReload(id, updates);
+      });
     }
   }
 
   addDealerReload(dealer: Omit<DealerReload, 'id' | 'updated_at'>): DealerReload {
     const newDealer: DealerReload = {
       ...dealer,
-      id: 'dr-' + Date.now(),
+      id: generateUuid(),
       updated_at: new Date().toISOString(),
     };
     this.dealerReloads.push(newDealer);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      const created = await sbCreateDealerReload(dealer);
+      const idx = this.dealerReloads.findIndex((d) => d.id === newDealer.id);
+      if (idx !== -1) {
+        this.dealerReloads[idx] = { ...newDealer, ...created };
+        this.notify();
+      }
+    });
     return newDealer;
   }
 
@@ -1107,13 +1379,21 @@ export class DataStore {
   addSupplier(supplier: Omit<Supplier, 'id' | 'credit_balance' | 'created_at'>): Supplier {
     const newSupplier: Supplier = {
       ...supplier,
-      id: 'sup-' + Date.now(),
+      id: generateUuid(),
       credit_balance: 0.0,
       created_at: new Date().toISOString(),
     };
     this.suppliers.push(newSupplier);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      const created = await sbCreateSupplier({ ...supplier, id: newSupplier.id });
+      const idx = this.suppliers.findIndex((s) => s.id === newSupplier.id);
+      if (idx !== -1) {
+        this.suppliers[idx] = { ...newSupplier, ...created };
+        this.notify();
+      }
+    });
     return newSupplier;
   }
 
@@ -1132,6 +1412,10 @@ export class DataStore {
       this.supplierPayments.unshift(payment);
       this.persistAll();
       this.notify();
+      this.syncToSupabase(async () => {
+        const uid = await this.getAuthUserId();
+        await sbCreateSupplierPayment(supplierId, amount, notes, uid);
+      });
     }
   }
 
@@ -1141,12 +1425,21 @@ export class DataStore {
   addExpense(expense: Omit<Expense, 'id' | 'created_at'>): Expense {
     const newExpense: Expense = {
       ...expense,
-      id: 'exp-' + Date.now() + '-' + Math.random().toString(36).substring(2, 7),
+      id: generateUuid(),
       created_at: new Date().toISOString(),
     };
     this.expenses.unshift(newExpense);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      const uid = await this.getAuthUserId();
+      const created = await sbCreateExpense({ ...expense, id: newExpense.id }, uid);
+      const idx = this.expenses.findIndex((e) => e.id === newExpense.id);
+      if (idx !== -1) {
+        this.expenses[idx] = { ...newExpense, ...created };
+        this.notify();
+      }
+    });
 
     // Broadcast across windows / tabs for immediate live update
     if (typeof window !== 'undefined' && 'BroadcastChannel' in window) {
@@ -1277,17 +1570,28 @@ export class DataStore {
     this.expenses = this.expenses.filter((e) => e.id !== id);
     this.persistAll();
     this.notify();
-
+    this.syncToSupabase(async () => {
+      await sbDeleteExpense(id);
+    });
   }
 
   recordSalaryPayment(salary: Omit<Salary, 'id'>): Salary {
     const newSalary: Salary = {
       ...salary,
-      id: 'sal-' + Date.now(),
+      id: generateUuid(),
     };
     this.salaries.unshift(newSalary);
     this.persistAll();
     this.notify();
+    this.syncToSupabase(async () => {
+      const uid = await this.getAuthUserId();
+      const created = await sbCreateSalary({ ...salary, id: newSalary.id }, uid);
+      const idx = this.salaries.findIndex((s) => s.id === newSalary.id);
+      if (idx !== -1) {
+        this.salaries[idx] = { ...newSalary, ...created };
+        this.notify();
+      }
+    });
     return newSalary;
   }
 
@@ -1532,7 +1836,11 @@ export class DataStore {
     this.settings = { ...this.settings, ...updates };
     this.persistAll();
     this.notify();
-
+    if (this.settings.id) {
+      this.syncToSupabase(async () => {
+        await sbUpdateShopSettings(this.settings.id, updates);
+      });
+    }
   }
 
   // Backup & Restore

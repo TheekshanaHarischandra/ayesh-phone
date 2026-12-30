@@ -45,6 +45,7 @@ export const StockInModal: React.FC<StockInModalProps> = ({
   const [stockInItems, setStockInItems] = useState<
     Array<{ productId: string; quantity: number; costPrice: number; sellPrice: number; imei?: string }>
   >([]);
+  const [saving, setSaving] = useState(false);
 
   // Search autocomplete state
   const [stockInSearchText, setStockInSearchText] = useState('');
@@ -105,19 +106,33 @@ export const StockInModal: React.FC<StockInModalProps> = ({
     setStockInItems((prev) => prev.filter((_, i) => i !== idx));
   };
 
-  const handleSaveStockIn = (e: React.FormEvent) => {
+  const handleSaveStockIn = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!purchaseSupplierId || stockInItems.length === 0) {
       addToast('Please select supplier and add at least one item.', 'error');
       return;
     }
 
-    dataStore.recordStockIn(
-      purchaseSupplierId,
-      purchasePaymentType,
-      purchasePaymentType === 'credit' ? purchaseDueDate : undefined,
-      stockInItems
-    );
+    setSaving(true);
+    const op = dataStore.batch(() => {
+      dataStore.recordStockIn(
+        purchaseSupplierId,
+        purchasePaymentType,
+        purchasePaymentType === 'credit' ? purchaseDueDate : undefined,
+        stockInItems
+      );
+    });
+    const saved = await dataStore.confirmSaved(op);
+    setSaving(false);
+
+    if (!saved) {
+      addToast(
+        dataStore.lastSyncError || 'Failed to save stock-in to Supabase.',
+        'error'
+      );
+      return;
+    }
 
     addToast('Stock-in batch recorded successfully.', 'success');
     if (onSuccess) onSuccess();

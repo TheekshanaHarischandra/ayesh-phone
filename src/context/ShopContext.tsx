@@ -2,6 +2,9 @@ import React, { createContext, useContext, useState, useEffect } from 'react';
 import { ShopSettings } from '../types/database';
 import { dataStore } from '../lib/dataStore';
 import { differenceInDays, parseISO } from 'date-fns';
+import { isLiveSupabaseConfigured, supabase } from '../lib/supabase';
+import { useAuth } from './AuthContext';
+import { hydrateStoreFromSupabase, subscribeSupabaseRealtime } from '../services/supabaseSync';
 
 interface ShopContextType {
   settings: ShopSettings;
@@ -16,6 +19,7 @@ interface ShopContextType {
 const ShopContext = createContext<ShopContextType | undefined>(undefined);
 
 export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { user } = useAuth();
   const [settings, setSettings] = useState<ShopSettings>(dataStore.settings);
   const [dataVersion, setDataVersion] = useState(0);
 
@@ -26,6 +30,32 @@ export const ShopProvider: React.FC<{ children: React.ReactNode }> = ({ children
     });
     return unsub;
   }, []);
+
+  // Hydrate dataStore from Supabase & subscribe to Realtime when user signs in
+  useEffect(() => {
+    if (!isLiveSupabaseConfigured || !user) return;
+    let active = true;
+    const hydrate = () => {
+      hydrateStoreFromSupabase(user.role).catch((err) => {
+        if (active) console.error('[Supabase Hydration Error]:', err);
+      });
+    };
+    hydrate();
+    const unsubscribeRealtime = subscribeSupabaseRealtime(user.role);
+    const { data: authSub } = supabase
+      ? supabase.auth.onAuthStateChange((event) => {
+          if (event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
+            hydrate();
+          }
+        })
+      : { data: { subscription: null } };
+
+    return () => {
+      active = false;
+      unsubscribeRealtime();
+      authSub?.subscription?.unsubscribe();
+    };
+  }, [user?.id, user?.role]);
 
   const updateSettings = (updates: Partial<ShopSettings>) => {
     dataStore.updateSettings(updates);

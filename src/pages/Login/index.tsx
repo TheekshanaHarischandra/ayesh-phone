@@ -14,6 +14,8 @@ interface RoleOption {
   title: string;
   roleLabel: string;
   defaultEmail: string;
+  defaultUsername: string;
+  defaultPassword: string;
   description: string;
   icon: React.ReactNode;
   accentColor: string;
@@ -28,6 +30,8 @@ const ROLES: RoleOption[] = [
     title: 'Admin / Owner',
     roleLabel: 'Full Control',
     defaultEmail: 'owner@aheshphones.com',
+    defaultUsername: 'Ahesh mobile',
+    defaultPassword: 'Ahesh2315@',
     description: 'Dashboard, Profit/Loss, Expenses, Settings & User Access',
     icon: <ShieldCheck className="w-8 h-8 text-amber-400" />,
     accentColor: 'text-amber-400',
@@ -40,6 +44,8 @@ const ROLES: RoleOption[] = [
     title: 'Staff / Cashier',
     roleLabel: 'POS & Sales',
     defaultEmail: 'cashier@aheshphones.com',
+    defaultUsername: 'Ahesh mobile',
+    defaultPassword: 'Ahesh1234',
     description: 'Daily Sales, Invoicing, Stock Search & Repair Intake',
     icon: <User className="w-8 h-8 text-emerald-400" />,
     accentColor: 'text-emerald-400',
@@ -52,6 +58,8 @@ const ROLES: RoleOption[] = [
     title: 'Technician',
     roleLabel: 'Repair Workshop',
     defaultEmail: 'tech@aheshphones.com',
+    defaultUsername: 'Ahesh mobile',
+    defaultPassword: 'Gihan1234',
     description: 'Assigned Repair Jobs, Parts Logging & Service Status',
     icon: <Wrench className="w-8 h-8 text-purple-400" />,
     accentColor: 'text-purple-400',
@@ -65,8 +73,10 @@ export const LoginPage: React.FC = () => {
   const { loginWithEmail } = useAuth();
   const { settings } = useShop();
 
+  const defaultRoleOption = ROLES.find((r) => r.id === 'staff') || ROLES[1];
   const [selectedRole, setSelectedRole] = useState<RoleType>('staff');
-  const [password, setPassword] = useState('');
+  const [username, setUsername] = useState(defaultRoleOption.defaultUsername);
+  const [password, setPassword] = useState(defaultRoleOption.defaultPassword);
   const [showPassword, setShowPassword] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -74,23 +84,39 @@ export const LoginPage: React.FC = () => {
   const activeRoleOption = ROLES.find((r) => r.id === selectedRole) || ROLES[1];
 
   const handleRoleSelect = (roleId: RoleType) => {
+    const chosen = ROLES.find((r) => r.id === roleId) || ROLES[1];
     setSelectedRole(roleId);
     setError(null);
-    setPassword('');
+    setUsername(chosen.defaultUsername);
+    setPassword(chosen.defaultPassword);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const cleanUsername = username.trim().toLowerCase();
+    if (!cleanUsername) {
+      setError('Please enter your Username.');
+      return;
+    }
     if (!password) {
       setError('Please enter your Password or PIN.');
+      return;
+    }
+    const validUsernames = [
+      activeRoleOption.defaultUsername.toLowerCase(),
+      (settings.shop_name || '').trim().toLowerCase(),
+      activeRoleOption.defaultEmail.toLowerCase(),
+    ].filter(Boolean);
+    if (!validUsernames.includes(cleanUsername)) {
+      setError('Incorrect Username or Password. Please try again.');
       return;
     }
     setError(null);
     setLoading(true);
 
     try {
-      const email = activeRoleOption.defaultEmail;
-      const ok = await loginWithEmail(email, password);
+      const targetEmail = activeRoleOption.defaultEmail;
+      const ok = await loginWithEmail(targetEmail, password);
       if (!ok) {
         setError('Incorrect PIN or Password. Please try again.');
       }
@@ -183,8 +209,26 @@ export const LoginPage: React.FC = () => {
           </div>
         )}
 
-        {/* Form: Password / PIN only */}
+        {/* Form: Username & Password / PIN */}
         <form onSubmit={handleSubmit} className="space-y-4">
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">
+                <User className="w-3.5 h-3.5 text-slate-400" />
+                <span>Username / Shop Name</span>
+              </label>
+            </div>
+
+            <input
+              type="text"
+              value={username}
+              onChange={(e) => setUsername(e.target.value)}
+              placeholder="Ahesh mobile"
+              required
+              className="w-full bg-slate-950 border-2 border-slate-800 rounded-xl px-4 py-3 text-base text-white text-center font-semibold placeholder-slate-600 focus:outline-none focus:border-brand-500 focus:ring-2 focus:ring-brand-500/30 transition-all"
+            />
+          </div>
+
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <label className="text-xs font-bold text-slate-300 flex items-center gap-1.5">

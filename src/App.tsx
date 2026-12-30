@@ -16,12 +16,12 @@ import { EmployeesPage } from './pages/Employees';
 import { SettingsPage } from './pages/Settings';
 import { PredictionPlaceholder } from './pages/PredictionPlaceholder';
 import { AdminWebPortal } from './pages/AdminWebPortal';
-import { visibleMenus } from './components/common/menus';
+import { visibleMenus, canAccessTab, getDefaultTabForRole } from './components/common/menus';
 import { ErrorBoundary } from './components/common/ErrorBoundary';
 
 export const App: React.FC = () => {
-  const { user, isTechnician, isOwner } = useAuth();
-  const [activeTab, setActiveTab] = useState<NavTab>(isOwner ? 'dashboard' : 'pos');
+  const { user, loading, role } = useAuth();
+  const [activeTab, setActiveTab] = useState<NavTab>(() => getDefaultTabForRole(role));
   const [showPredictionModal, setShowPredictionModal] = useState(false);
 
   // Check if opened as Mobile Admin Web Portal (via ?portal=admin or #portal)
@@ -38,36 +38,43 @@ export const App: React.FC = () => {
     );
   }
 
-  // If role changes, route to appropriate landing tab
+  // If authenticated user or role changes, route to appropriate landing tab
   useEffect(() => {
-    if (isTechnician) {
-      setActiveTab('repairs');
-    } else if (isOwner) {
-      setActiveTab('dashboard');
-    } else {
-      setActiveTab('pos');
+    if (user) {
+      setActiveTab(getDefaultTabForRole(user.role));
     }
-  }, [isTechnician, isOwner]);
+  }, [user?.id, user?.role]);
 
-  // Guard against role-restricted tabs
+  // Guard against role-restricted tabs using single source of truth
   useEffect(() => {
-    if (isTechnician && activeTab !== 'repairs') {
-      setActiveTab('repairs');
-    } else if (!isOwner && (activeTab === 'expenses' || activeTab === 'dashboard' || activeTab === 'settings' || activeTab === 'employees' || activeTab === 'profit' || activeTab === 'suppliers')) {
-      setActiveTab('pos');
+    if (user && !canAccessTab(user.role, activeTab)) {
+      setActiveTab(getDefaultTabForRole(user.role));
     }
-  }, [isOwner, isTechnician, activeTab]);
+  }, [user, activeTab]);
 
   // Support direct programmatic cross-tab navigation (e.g. from Repairs -> POS Deliver)
   useEffect(() => {
     const handleSwitchTab = (e: any) => {
-      if (e.detail?.tab) {
-        setActiveTab(e.detail.tab);
+      const targetTab = e.detail?.tab as NavTab | undefined;
+      if (targetTab && (!user || canAccessTab(user.role, targetTab))) {
+        setActiveTab(targetTab);
       }
     };
     window.addEventListener('pos:switch-tab', handleSwitchTab);
     return () => window.removeEventListener('pos:switch-tab', handleSwitchTab);
-  }, []);
+  }, [user]);
+
+  if (loading) {
+    return (
+      <div className="flex flex-col h-screen w-screen overflow-hidden bg-slate-950 font-sans text-slate-200">
+        <TitleBar />
+        <div className="flex-1 flex flex-col items-center justify-center gap-3">
+          <div className="w-8 h-8 border-2 border-brand-500/30 border-t-brand-400 rounded-full animate-spin" />
+          <p className="text-sm font-semibold text-slate-400">Verifying session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!user) {
     return (
@@ -81,7 +88,8 @@ export const App: React.FC = () => {
   }
 
   const renderActiveModule = () => {
-    switch (activeTab) {
+    const safeTab = canAccessTab(user.role, activeTab) ? activeTab : getDefaultTabForRole(user.role);
+    switch (safeTab) {
       case 'dashboard':
         return <DashboardPage />;
       case 'employees':
